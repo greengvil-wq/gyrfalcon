@@ -2330,6 +2330,22 @@ fn platform_entrypoints(
     method: &str,
     roots: &[&МетодВИндексе],
 ) -> Result<Value, String> {
+    if conn
+        .prepare("SELECT module FROM platform_entrypoints LIMIT 0")
+        .is_ok()
+    {
+        let mut result = выборка(conn, "SELECT kind,owner_name AS name,trigger,module AS handler_module,method AS handler_procedure,file,line,owner_category,form_name FROM platform_entrypoints ORDER BY file,line", &[])?;
+        let rows = result["rows"].as_array_mut().unwrap();
+        rows.retain(|r| {
+            r[4].as_str()
+                .is_some_and(|s| s.to_lowercase() == method.to_lowercase())
+                && r[3]
+                    .as_str()
+                    .is_some_and(|m| roots.iter().any(|root| root.2 == m))
+        });
+        result["count"] = json!(rows.len());
+        return Ok(result);
+    }
     let mut result = выборка(
         conn,
         "SELECT 'event_subscription' AS kind, name, event AS trigger,
