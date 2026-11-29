@@ -766,9 +766,11 @@ fn build(conn: &Connection) -> Result<Graph, String> {
             for r in table(conn, sql)? {
                 let owner = g.object(cat, str_at(&r, 0));
                 g.nodes[owner].file = g.file(str_at(&r, 3));
-                if let Some(target) = g.handler(str_at(&r, 1), str_at(&r, 2)) {
-                    let k = g.kind("platform_handler", "Платформенный обработчик", "code");
-                    g.edge(owner, target, k, str_at(&r, 3), 0);
+                if !has(conn, "platform_entrypoints") {
+                    if let Some(target) = g.handler(str_at(&r, 1), str_at(&r, 2)) {
+                        let k = g.kind("platform_handler", "Платформенный обработчик", "code");
+                        g.edge(owner, target, k, str_at(&r, 3), 0);
+                    }
                 }
                 if table_name == "event_subscriptions" {
                     let sources: Vec<String> =
@@ -784,6 +786,18 @@ fn build(conn: &Connection) -> Result<Graph, String> {
                         }
                     }
                 }
+            }
+        }
+    }
+    if has(conn, "platform_entrypoints") {
+        for r in table(conn, "SELECT kind,owner_category,owner_name,form_name,module,method,file,line FROM platform_entrypoints ORDER BY file,line")? {
+            if let Some(target) = g.method(str_at(&r, 4), str_at(&r, 5)) {
+                let object = g.object(str_at(&r, 1), str_at(&r, 2));
+                let source = if str_at(&r, 0) == "form" {
+                    g.form(object, str_at(&r, 3), str_at(&r, 6))
+                } else { object };
+                let kind = g.kind("platform_handler", "Платформенный обработчик", "code");
+                g.edge(source, target, kind, str_at(&r, 6), num_at(&r, 7));
             }
         }
     }

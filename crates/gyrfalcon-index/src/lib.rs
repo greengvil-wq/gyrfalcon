@@ -47,6 +47,7 @@ pub type Result<T> = std::result::Result<T, IndexError>;
 pub mod build;
 pub mod classify;
 pub mod ddl;
+pub mod entrypoints;
 pub mod extensions;
 pub mod forms;
 pub mod freshness;

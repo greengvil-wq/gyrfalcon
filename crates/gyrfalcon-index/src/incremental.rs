@@ -163,6 +163,9 @@ pub fn update(db: &Path, src: &Path, files: &[std::path::PathBuf]) -> Result<Inc
     // а один раз построить его дешевле (3 с), чем платить перебором.
     conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_calls_caller ON calls(caller_id);")?;
 
+    let has_entrypoints = conn
+        .prepare("SELECT 1 FROM platform_entrypoints LIMIT 0")
+        .is_ok();
     let tx = conn.transaction()?;
     {
         // --- следующие свободные id: считаются ДО удаления ---
@@ -190,6 +193,12 @@ pub fn update(db: &Path, src: &Path, files: &[std::path::PathBuf]) -> Result<Inc
             .map(|d| d.rel_path.clone())
             .chain(удаляемые.iter().cloned())
         {
+            if has_entrypoints {
+                tx.execute(
+                    "DELETE FROM platform_entrypoints WHERE kind='predefined' AND module=?1",
+                    [&rel],
+                )?;
+            }
             let id: Option<i64> = tx
                 .query_row(
                     "SELECT id FROM modules WHERE rel_path = ?1",
@@ -302,6 +311,14 @@ pub fn update(db: &Path, src: &Path, files: &[std::path::PathBuf]) -> Result<Inc
                     "INSERT INTO methods_fts (rowid, name) VALUES (?1,?2)",
                     rusqlite::params![след_метод, m.name],
                 )?;
+                if has_entrypoints
+                    && crate::entrypoints::predefined(
+                        &m.name,
+                        d.info.module_type.as_deref().unwrap_or(""),
+                    )
+                {
+                    tx.execute("INSERT INTO platform_entrypoints VALUES ('predefined',?1,?2,'',?3,?4,?3,?4,?5)", rusqlite::params![d.info.category.as_deref().unwrap_or(""),d.info.object_name.as_deref().unwrap_or(""),m.name,d.rel_path,m.line_start])?;
+                }
                 след_метод += 1;
                 report.methods += 1;
             }
@@ -458,7 +475,8 @@ fn собрать_таблицы(conn: &Connection) -> Result<ResolveTables> {
         }
         if crate::classify::is_manager_module(&info) {
             if let Some(имя) = &info.object_name {
-                занять(&mut t.managers, имя);
+                let ключ = format!("{}.{}", info.category.as_deref().unwrap_or(""), имя);
+                занять(&mut t.managers, &ключ);
             }
         }
         t.by_module.insert(rel, методы);

@@ -210,6 +210,7 @@ pub fn build(src: &Path, out: &Path, dict: Option<&Path>) -> Result<BuildReport>
     write_usages(&mut conn, &parsed, &mut report)?;
     conn.execute_batch(ddl::SCHEMA_FORMS)?;
     write_forms(&mut conn, src, &корни, &mut report)?;
+    write_entrypoints(&mut conn, src, &корни, &parsed)?;
     crate::navigation::build(&conn, src).map_err(IndexError::Unsupported)?;
     // Ссылки строятся ПОСЛЕ всех таблиц-источников: они читают их, а не файлы.
     // Перехваты расширений: читают уже записанные модули и методы основной
@@ -1587,6 +1588,90 @@ fn write_forms(
     Ok(())
 }
 
+/// Index XML bindings independently of presentation tables so each binding retains its location.
+fn write_entrypoints(
+    conn: &mut Connection,
+    src: &Path,
+    roots: &[extensions::Корень],
+    parsed: &[ModuleData],
+) -> Result<()> {
+    use crate::entrypoints::{self, Binding};
+    conn.execute_batch("CREATE TABLE platform_entrypoints (kind TEXT NOT NULL, owner_category TEXT NOT NULL, owner_name TEXT NOT NULL, form_name TEXT NOT NULL, trigger TEXT NOT NULL, module TEXT NOT NULL, method TEXT NOT NULL, file TEXT NOT NULL, line INTEGER NOT NULL); CREATE INDEX idx_entrypoints_method ON platform_entrypoints(module, method);")?;
+    let mut rows: Vec<(Binding, String)> = Vec::new();
+    for root in roots {
+        for (object, category, form, path) in form_files(&root.dir) {
+            let file = rel_of(src, &path);
+            let module = file
+                .strip_suffix("/Ext/Form.xml")
+                .map(|p| format!("{p}/Ext/Form/Module.bsl"))
+                .unwrap_or_default();
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                for mut b in entrypoints::parse_xml(&text, &file, "form", &object, &module) {
+                    b.owner_category = category.clone();
+                    rows.push((b, form.clone()));
+                }
+            }
+        }
+        for (cat, kind) in [
+            ("WebServices", "web_service"),
+            ("HTTPServices", "http_service"),
+            ("EventSubscriptions", "event_subscription"),
+            ("ScheduledJobs", "scheduled_job"),
+        ] {
+            for (name, path) in category_files(&root.dir, cat) {
+                let file = rel_of(src, &path);
+                let module = rel_of(src, &root.dir.join(cat).join(&name).join("Ext/Module.bsl"));
+                if let Ok(text) = std::fs::read_to_string(&path) {
+                    rows.extend(
+                        entrypoints::parse_xml(&text, &file, kind, &name, &module)
+                            .into_iter()
+                            .map(|b| (b, String::new())),
+                    );
+                }
+            }
+        }
+    }
+    for m in parsed {
+        for method in &m.parsed.methods {
+            if entrypoints::predefined(&method.name, m.info.module_type.as_deref().unwrap_or("")) {
+                rows.push((
+                    Binding {
+                        kind: "predefined",
+                        owner_category: m.info.category.clone().unwrap_or_default(),
+                        owner_name: m.info.object_name.clone().unwrap_or_default(),
+                        trigger: method.name.clone(),
+                        module: m.rel_path.clone(),
+                        method: method.name.clone(),
+                        file: m.rel_path.clone(),
+                        line: method.line_start,
+                    },
+                    String::new(),
+                ));
+            }
+        }
+    }
+    let tx = conn.transaction()?;
+    {
+        let mut ins =
+            tx.prepare("INSERT INTO platform_entrypoints VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)")?;
+        for (b, form) in rows {
+            ins.execute(rusqlite::params![
+                b.kind,
+                b.owner_category,
+                b.owner_name,
+                form,
+                b.trigger,
+                b.module,
+                b.method,
+                b.file,
+                b.line
+            ])?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 /// Записать ссылки между объектами метаданных.
 ///
 /// Источник — уже заполненные таблицы этого же индекса, а не файлы выгрузки.
@@ -2226,6 +2311,72 @@ mod tests {
             assert!(n > 0, "таблица {t} пуста");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn реальные_адреса_точек_входа_при_сборке() {
+        let dir = std::env::temp_dir().join("gyrfalcon-entrypoints-build");
+        let _ = std::fs::remove_dir_all(&dir);
+        корпус(&dir);
+        let write = |rel: &str, text: &str| {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        write("Catalogs/Товар/Forms/F/Ext/Form.xml", "<Form>\n<Events>\n<Event name=\"OnOpen\">Open</Event>\n</Events><Commands><Command><Action>Run</Action></Command></Commands></Form>");
+        write(
+            "Catalogs/Товар/Forms/F/Ext/Form/Module.bsl",
+            "Процедура Open()\nКонецПроцедуры\nПроцедура Run()\nКонецПроцедуры\n",
+        );
+        write("WebServices/W.xml", "<Service>\n<Operation><Properties><ProcedureName>Run</ProcedureName></Properties></Operation></Service>");
+        write(
+            "WebServices/W/Ext/Module.bsl",
+            "Процедура Run()\nКонецПроцедуры\n",
+        );
+        write(
+            "HTTPServices/H.xml",
+            "<Service>\n<Method><Properties><Handler>Run</Handler></Properties></Method></Service>",
+        );
+        write(
+            "HTTPServices/H/Ext/Module.bsl",
+            "Процедура Run()\nКонецПроцедуры\n",
+        );
+        write("EventSubscriptions/S.xml", "<Root>\n<Properties><Name>S</Name><Handler>CommonModule.ОбщегоНазначения.ЗначениеРеквизита</Handler></Properties></Root>");
+        write("ScheduledJobs/J.xml", "<Root>\n<Properties><Name>J</Name><MethodName>CommonModule.ОбщегоНазначения.ЗначениеРеквизита</MethodName></Properties></Root>");
+        let db = dir.join("index.db");
+        build(&dir, &db, None).unwrap();
+        let conn = Connection::open(&db).unwrap();
+        let mut st = conn
+            .prepare(
+                "SELECT kind,module,method,file,line FROM platform_entrypoints ORDER BY kind,line",
+            )
+            .unwrap();
+        let rows = st
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
+                ))
+            })
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 7, "{rows:?}");
+        for (kind, module, method, file, line) in &rows {
+            let n: i64 = conn.query_row("SELECT count(*) FROM methods m JOIN modules mo ON mo.id=m.module_id WHERE mo.rel_path=?1 AND m.name=?2", [module,method], |r| r.get(0)).unwrap();
+            assert_eq!(n, 1, "{kind} {module} {method}");
+            assert!(*line > 0 && (file.ends_with(".xml") || kind == "predefined"));
+        }
+        assert!(rows
+            .iter()
+            .any(|r| r.0 == "form" && r.2 == "Open" && r.4 == 3));
+        assert!(rows.iter().any(|r| r.0 == "predefined" && r.4 == 2));
+        drop(st);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
