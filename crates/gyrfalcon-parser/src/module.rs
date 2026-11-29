@@ -76,6 +76,8 @@ pub struct Call {
     /// Литеральный модуль, присвоенный переменной один раз в методе.
     pub literal_module: Option<String>,
     pub dynamic_module: bool,
+    /// Смещение вызова в исходнике для порядка операторов в одной строке.
+    pub byte_offset: usize,
 }
 
 /// Аннотация перехвата расширения: `&ИзменениеИКонтроль("Имя")`.
@@ -151,7 +153,7 @@ pub fn parse_tree(tree: &tree_sitter::Tree, source: &str) -> ParsedModule {
     // сгенерированном модуле из восемнадцати тысяч.
     let mut cursor = tree.walk();
     let mut stack = vec![tree.root_node()];
-    let mut assignments: Vec<(u32, String, Option<String>, bool)> = Vec::new();
+    let mut assignments: Vec<(u32, usize, String, Option<String>, bool)> = Vec::new();
 
     while let Some(node) = stack.pop() {
         match node.kind() {
@@ -180,6 +182,7 @@ pub fn parse_tree(tree: &tree_sitter::Tree, source: &str) -> ParsedModule {
                         {
                             assignments.push((
                                 node.start_position().row as u32 + 1,
+                                node.start_byte(),
                                 name.to_lowercase(),
                                 literal_factory(value),
                                 is_module_factory(value),
@@ -188,8 +191,24 @@ pub fn parse_tree(tree: &tree_sitter::Tree, source: &str) -> ParsedModule {
                     }
                 }
             }
-            "var_statement" | "for_each_statement" => {
+            "var_statement" => collect_local(node, bytes, &mut out.locals),
+            "for_each_statement" | "for_statement" => {
                 collect_local(node, bytes, &mut out.locals);
+                let mut c = node.walk();
+                if let Some(counter) = node
+                    .named_children(&mut c)
+                    .find(|n| n.kind() == "identifier")
+                {
+                    if let Ok(name) = counter.utf8_text(bytes) {
+                        assignments.push((
+                            node.start_position().row as u32 + 1,
+                            node.start_byte(),
+                            name.to_lowercase(),
+                            None,
+                            false,
+                        ));
+                    }
+                };
             }
             "new_expression" => {
                 if let Some(c) = notification_of(node, bytes) {
@@ -302,7 +321,7 @@ pub fn parse_tree(tree: &tree_sitter::Tree, source: &str) -> ParsedModule {
 
     let mut by_variable: std::collections::HashMap<(usize, String), Vec<_>> =
         std::collections::HashMap::new();
-    for (line, name, module, is_factory) in assignments {
+    for (line, byte, name, module, is_factory) in assignments {
         if let Some(owner) = out
             .methods
             .iter()
@@ -311,7 +330,7 @@ pub fn parse_tree(tree: &tree_sitter::Tree, source: &str) -> ParsedModule {
             by_variable
                 .entry((owner, name))
                 .or_default()
-                .push((line, module, is_factory));
+                .push((byte, module, is_factory));
         }
     }
     for call in &mut out.calls {
@@ -323,8 +342,8 @@ pub fn parse_tree(tree: &tree_sitter::Tree, source: &str) -> ParsedModule {
             continue;
         }
         if let Some(found) = by_variable.get(&(owner, variable.to_lowercase())) {
-            if let [(line, module, is_factory)] = found.as_slice() {
-                if *line < call.line && *is_factory {
+            if let [(byte, module, is_factory)] = found.as_slice() {
+                if *byte < call.byte_offset && *is_factory {
                     call.literal_module.clone_from(module);
                     call.dynamic_module = module.is_none();
                 }
@@ -416,6 +435,7 @@ fn call_of(node: Node, bytes: &[u8]) -> Option<Call> {
         arg_count: count_args(node, bytes),
         literal_module: None,
         dynamic_module: false,
+        byte_offset: node.start_byte(),
     })
 }
 
@@ -449,6 +469,7 @@ fn notification_of(node: Node, bytes: &[u8]) -> Option<Call> {
         arg_count: 0,
         literal_module: None,
         dynamic_module: false,
+        byte_offset: node.start_byte(),
     })
 }
 
@@ -714,6 +735,22 @@ mod tests {
         );
         assert_eq!(m.methods[1].kind, "Функция");
         assert!(!m.methods[1].is_export);
+    }
+
+    #[test]
+    fn literal_module_single_assignment_respects_order_and_loop_counter() {
+        let src = r#"Процедура Test()
+ X = ОбщийМодуль("Модуль"); X.Run();
+ Y = ОбщийМодуль("Модуль");
+ Для Каждого Y Из Список Цикл
+  Y.Run();
+ КонецЦикла;
+КонецПроцедуры"#;
+        let p = parse(src).unwrap();
+        let x = p.calls.iter().find(|c| c.name == "X.Run").unwrap();
+        assert_eq!(x.literal_module.as_deref(), Some("Модуль"));
+        let y = p.calls.iter().find(|c| c.name == "Y.Run").unwrap();
+        assert_eq!(y.literal_module, None);
     }
 
     #[test]
