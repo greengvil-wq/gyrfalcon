@@ -167,12 +167,19 @@ pub fn parse_xml(
 }
 
 /// Only events supplied by the platform for object modules, in both languages.
-pub fn predefined(name: &str, module_type: &str) -> bool {
+pub fn predefined(name: &str, module_type: &str, category: &str) -> bool {
     if !matches!(module_type, "ObjectModule" | "RecordSetModule") {
         return false;
     }
+    let name = name.to_lowercase();
+    if module_type == "ObjectModule"
+        && category == "Reports"
+        && matches!(name.as_str(), "прикомпоновкерезультата" | "oncomposeresult")
+    {
+        return true;
+    }
     matches!(
-        name.to_lowercase().as_str(),
+        name.as_str(),
         "передзаписью"
             | "beforewrite"
             | "призаписи"
@@ -219,9 +226,20 @@ mod tests {
     }
     #[test]
     fn object_events_are_scoped() {
-        assert!(predefined("ПередЗаписью", "ObjectModule"));
-        assert!(predefined("BeforeWrite", "RecordSetModule"));
-        assert!(!predefined("ПередЗаписью", "ManagerModule"));
-        assert!(!predefined("OwnMethod", "ObjectModule"));
+        assert!(predefined("ПередЗаписью", "ObjectModule", "Catalogs"));
+        assert!(predefined(
+            "BeforeWrite",
+            "RecordSetModule",
+            "InformationRegisters"
+        ));
+        assert!(!predefined("ПередЗаписью", "ManagerModule", "Catalogs"));
+        assert!(!predefined("OwnMethod", "ObjectModule", "Catalogs"));
+        assert!(predefined(
+            "ПриКомпоновкеРезультата",
+            "ObjectModule",
+            "Reports"
+        ));
+        assert!(predefined("OnComposeResult", "ObjectModule", "Reports"));
+        assert!(!predefined("OnComposeResult", "ObjectModule", "Catalogs"));
     }
 }

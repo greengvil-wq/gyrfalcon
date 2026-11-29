@@ -1633,7 +1633,11 @@ fn write_entrypoints(
     }
     for m in parsed {
         for method in &m.parsed.methods {
-            if entrypoints::predefined(&method.name, m.info.module_type.as_deref().unwrap_or("")) {
+            if entrypoints::predefined(
+                &method.name,
+                m.info.module_type.as_deref().unwrap_or(""),
+                m.info.category.as_deref().unwrap_or(""),
+            ) {
                 rows.push((
                     Binding {
                         kind: "predefined",
@@ -2373,6 +2377,10 @@ mod tests {
             "Catalogs/Товар/Forms/F/Ext/Form/Module.bsl",
             "Процедура Open()\nКонецПроцедуры\nПроцедура Run()\nКонецПроцедуры\n",
         );
+        write(
+            "Reports/R/Ext/ObjectModule.bsl",
+            "Процедура ПриКомпоновкеРезультата()\nКонецПроцедуры\n",
+        );
         write("WebServices/W.xml", "<Service>\n<Operation><Properties><ProcedureName>Run</ProcedureName></Properties></Operation></Service>");
         write(
             "WebServices/W/Ext/Module.bsl",
@@ -2409,7 +2417,7 @@ mod tests {
             .unwrap()
             .map(|r| r.unwrap())
             .collect::<Vec<_>>();
-        assert_eq!(rows.len(), 7, "{rows:?}");
+        assert_eq!(rows.len(), 8, "{rows:?}");
         for (kind, module, method, file, line) in &rows {
             let n: i64 = conn.query_row("SELECT count(*) FROM methods m JOIN modules mo ON mo.id=m.module_id WHERE mo.rel_path=?1 AND m.name=?2", [module,method], |r| r.get(0)).unwrap();
             assert_eq!(n, 1, "{kind} {module} {method}");

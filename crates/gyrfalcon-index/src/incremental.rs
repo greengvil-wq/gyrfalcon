@@ -315,6 +315,7 @@ pub fn update(db: &Path, src: &Path, files: &[std::path::PathBuf]) -> Result<Inc
                     && crate::entrypoints::predefined(
                         &m.name,
                         d.info.module_type.as_deref().unwrap_or(""),
+                        d.info.category.as_deref().unwrap_or(""),
                     )
                 {
                     tx.execute("INSERT INTO platform_entrypoints VALUES ('predefined',?1,?2,'',?3,?4,?3,?4,?5)", rusqlite::params![d.info.category.as_deref().unwrap_or(""),d.info.object_name.as_deref().unwrap_or(""),m.name,d.rel_path,m.line_start])?;
