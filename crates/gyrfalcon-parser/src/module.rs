@@ -73,6 +73,11 @@ pub struct Call {
     /// зовут с четырьмя аргументами при трёх объявленных» — ошибка, которую
     /// не видят ни AST, ни проверка существования имени.
     pub arg_count: usize,
+    /// Литеральный модуль, присвоенный переменной один раз в методе.
+    pub literal_module: Option<String>,
+    pub dynamic_module: bool,
+    /// Смещение вызова в исходнике для порядка операторов в одной строке.
+    pub byte_offset: usize,
 }
 
 /// Аннотация перехвата расширения: `&ИзменениеИКонтроль("Имя")`.
@@ -148,6 +153,7 @@ pub fn parse_tree(tree: &tree_sitter::Tree, source: &str) -> ParsedModule {
     // сгенерированном модуле из восемнадцати тысяч.
     let mut cursor = tree.walk();
     let mut stack = vec![tree.root_node()];
+    let mut assignments: Vec<(u32, usize, String, Option<String>, bool)> = Vec::new();
 
     while let Some(node) = stack.pop() {
         match node.kind() {
@@ -164,8 +170,45 @@ pub fn parse_tree(tree: &tree_sitter::Tree, source: &str) -> ParsedModule {
             }
             // Локальные имена: левая часть присваивания, объявления Перем,
             // счётчик Для Каждого. Параметры методов добавляются в method_of.
-            "assignment_statement" | "var_statement" | "for_each_statement" => {
+            "assignment_statement" => {
                 collect_local(node, bytes, &mut out.locals);
+                if let (Some(left), Some(right)) = (
+                    node.child_by_field_name("left"),
+                    node.child_by_field_name("right"),
+                ) {
+                    if left.kind() == "identifier" {
+                        if let (Ok(name), Ok(value)) =
+                            (left.utf8_text(bytes), right.utf8_text(bytes))
+                        {
+                            assignments.push((
+                                node.start_position().row as u32 + 1,
+                                node.start_byte(),
+                                name.to_lowercase(),
+                                literal_factory(value),
+                                is_module_factory(value),
+                            ));
+                        }
+                    }
+                }
+            }
+            "var_statement" => collect_local(node, bytes, &mut out.locals),
+            "for_each_statement" | "for_statement" => {
+                collect_local(node, bytes, &mut out.locals);
+                let mut c = node.walk();
+                if let Some(counter) = node
+                    .named_children(&mut c)
+                    .find(|n| n.kind() == "identifier")
+                {
+                    if let Ok(name) = counter.utf8_text(bytes) {
+                        assignments.push((
+                            node.start_position().row as u32 + 1,
+                            node.start_byte(),
+                            name.to_lowercase(),
+                            None,
+                            false,
+                        ));
+                    }
+                };
             }
             "new_expression" => {
                 if let Some(c) = notification_of(node, bytes) {
@@ -276,7 +319,71 @@ pub fn parse_tree(tree: &tree_sitter::Tree, source: &str) -> ParsedModule {
             .position(|m| call.line >= m.line_start && call.line <= m.line_end);
     }
 
+    let mut by_variable: std::collections::HashMap<(usize, String), Vec<_>> =
+        std::collections::HashMap::new();
+    for (line, byte, name, module, is_factory) in assignments {
+        if let Some(owner) = out
+            .methods
+            .iter()
+            .position(|m| line >= m.line_start && line <= m.line_end)
+        {
+            by_variable
+                .entry((owner, name))
+                .or_default()
+                .push((byte, module, is_factory));
+        }
+    }
+    for call in &mut out.calls {
+        let Some(owner) = call.caller else { continue };
+        let Some((variable, method)) = call.name.split_once('.') else {
+            continue;
+        };
+        if method.contains('.') || !variable.chars().all(|c| c.is_alphanumeric() || c == '_') {
+            continue;
+        }
+        if let Some(found) = by_variable.get(&(owner, variable.to_lowercase())) {
+            if let [(byte, module, is_factory)] = found.as_slice() {
+                if *byte < call.byte_offset && *is_factory {
+                    call.literal_module.clone_from(module);
+                    call.dynamic_module = module.is_none();
+                }
+            }
+        }
+    }
     out
+}
+
+fn is_module_factory(value: &str) -> bool {
+    let Some((factory, _)) = value.trim().split_once('(') else {
+        return false;
+    };
+    matches!(
+        factory.trim().to_lowercase().as_str(),
+        "общиймодуль"
+            | "commonmodule"
+            | "общегоназначения.общиймодуль"
+            | "общегоназначенияклиент.общиймодуль"
+            | "общегоназначениясервер.общиймодуль"
+            | "общегоназначенияклиентсервер.общиймодуль"
+            | "общегоназначенияповтисп.общиймодуль"
+    )
+}
+
+fn literal_factory(value: &str) -> Option<String> {
+    if !is_module_factory(value) {
+        return None;
+    }
+    let (_, argument) = value.trim().split_once('(')?;
+    let module = argument
+        .trim()
+        .strip_suffix(')')?
+        .trim()
+        .strip_prefix('"')?
+        .strip_suffix('"')?;
+    if module.is_empty() || !module.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        return None;
+    }
+    Some(module.to_string())
 }
 
 fn method_of(node: Node, bytes: &[u8]) -> Option<Method> {
@@ -326,6 +433,9 @@ fn call_of(node: Node, bytes: &[u8]) -> Option<Call> {
         line,
         caller: None,
         arg_count: count_args(node, bytes),
+        literal_module: None,
+        dynamic_module: false,
+        byte_offset: node.start_byte(),
     })
 }
 
@@ -357,6 +467,9 @@ fn notification_of(node: Node, bytes: &[u8]) -> Option<Call> {
         line: node.start_position().row as u32 + 1,
         caller: None,
         arg_count: 0,
+        literal_module: None,
+        dynamic_module: false,
+        byte_offset: node.start_byte(),
     })
 }
 
@@ -622,6 +735,22 @@ mod tests {
         );
         assert_eq!(m.methods[1].kind, "Функция");
         assert!(!m.methods[1].is_export);
+    }
+
+    #[test]
+    fn literal_module_single_assignment_respects_order_and_loop_counter() {
+        let src = r#"Процедура Test()
+ X = ОбщийМодуль("Модуль"); X.Run();
+ Y = ОбщийМодуль("Модуль");
+ Для Каждого Y Из Список Цикл
+  Y.Run();
+ КонецЦикла;
+КонецПроцедуры"#;
+        let p = parse(src).unwrap();
+        let x = p.calls.iter().find(|c| c.name == "X.Run").unwrap();
+        assert_eq!(x.literal_module.as_deref(), Some("Модуль"));
+        let y = p.calls.iter().find(|c| c.name == "Y.Run").unwrap();
+        assert_eq!(y.literal_module, None);
     }
 
     #[test]
