@@ -96,26 +96,33 @@ impl Default for ResolvedCall {
 ///
 /// Список закрытый — это имена из платформы, а не из конфигурации,
 /// и они не меняются от базы к базе.
-const MANAGER_ROOTS: &[&str] = &[
-    "справочники",
-    "документы",
-    "регистрысведений",
-    "регистрынакопления",
-    "регистрыбухгалтерии",
-    "регистрырасчета",
-    "обработки",
-    "отчеты",
-    "планывидовхарактеристик",
-    "планысчетов",
-    "планывидоврасчета",
-    "перечисления",
-    "бизнеспроцессы",
-    "задачи",
-    "планыобмена",
-    "константы",
-    "последовательности",
-    "журналыдокументов",
-];
+fn manager_category(root: &str) -> Option<&'static str> {
+    Some(match root {
+        "справочники" | "catalogs" => "Catalogs",
+        "документы" | "documents" => "Documents",
+        "регистрысведений" | "informationregisters" => "InformationRegisters",
+        "регистрынакопления" | "accumulationregisters" => "AccumulationRegisters",
+        "регистрыбухгалтерии" | "accountingregisters" => "AccountingRegisters",
+        "регистрырасчета" | "calculationregisters" => "CalculationRegisters",
+        "обработки" | "dataprocessors" => "DataProcessors",
+        "отчеты" | "reports" => "Reports",
+        "планывидовхарактеристик" | "chartsofcharacteristictypes" => {
+            "ChartsOfCharacteristicTypes"
+        }
+        "планысчетов" | "chartsofaccounts" => "ChartsOfAccounts",
+        "планывидоврасчета" | "chartsofcalculationtypes" => {
+            "ChartsOfCalculationTypes"
+        }
+        "перечисления" | "enums" => "Enums",
+        "бизнеспроцессы" | "businessprocesses" => "BusinessProcesses",
+        "задачи" | "tasks" => "Tasks",
+        "планыобмена" | "exchangeplans" => "ExchangePlans",
+        "константы" | "constants" => "Constants",
+        "последовательности" | "sequences" => "Sequences",
+        "журналыдокументов" | "documentjournals" => "DocumentJournals",
+        _ => return None,
+    })
+}
 
 /// Указатель на определение метода.
 #[derive(Debug, Clone, Copy)]
@@ -227,11 +234,14 @@ pub fn resolve(name: &str, caller_module: &str, t: &ResolveTables) -> ResolvedCa
     }
 
     // Менеджер объекта: Справочники.Номенклатура.НайтиПоКоду
-    if MANAGER_ROOTS.contains(&head) {
+    if let Some(category) = manager_category(head) {
         // Голова — коллекция платформы, значит середина это имя объекта,
         // а хвост — метод его менеджерского модуля.
         if let Some((obj, method)) = tail.split_once('.') {
-            if let Some((path, methods)) = t.managers.get(obj) {
+            if let Some((path, methods)) = t
+                .managers
+                .get(&format!("{}.{obj}", category.to_lowercase()))
+            {
                 if methods.contains_key(method) {
                     return ResolvedCall {
                         callee_name: name.to_string(),
@@ -413,7 +423,7 @@ mod tests {
             },
         );
         t.managers.insert(
-            "номенклатура".to_string(),
+            "catalogs.номенклатура".to_string(),
             (
                 "Catalogs/Номенклатура/Ext/ManagerModule.bsl".to_string(),
                 mgr,
@@ -472,6 +482,40 @@ mod tests {
             r.callee_key.as_deref(),
             Some("Catalogs/Номенклатура/Ext/ManagerModule.bsl::найтипокоду")
         );
+    }
+
+    #[test]
+    fn менеджеры_разных_категорий_и_динамические_цепочки() {
+        let mut t = tables();
+        let methods = t.managers["catalogs.номенклатура"].1.clone();
+        t.managers.insert(
+            "documents.номенклатура".into(),
+            (
+                "Documents/Номенклатура/Ext/ManagerModule.bsl".into(),
+                methods,
+            ),
+        );
+        for root in ["Справочники", "Catalogs"] {
+            let r = resolve(&format!("{root}.Номенклатура.НайтиПоКоду"), "caller", &t);
+            assert_eq!(
+                r.callee_key.as_deref(),
+                Some("Catalogs/Номенклатура/Ext/ManagerModule.bsl::найтипокоду")
+            );
+        }
+        for root in ["Документы", "Documents"] {
+            let r = resolve(&format!("{root}.Номенклатура.НайтиПоКоду"), "caller", &t);
+            assert_eq!(
+                r.callee_key.as_deref(),
+                Some("Documents/Номенклатура/Ext/ManagerModule.bsl::найтипокоду")
+            );
+        }
+        assert!(resolve(
+            "Catalogs.Номенклатура.ПолучитьОбъект().НайтиПоКоду",
+            "caller",
+            &t
+        )
+        .callee_key
+        .is_none());
     }
 
     #[test]

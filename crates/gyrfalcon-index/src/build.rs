@@ -480,10 +480,15 @@ fn write_modules(
             if classify::is_manager_module(&m.info) {
                 if let Some(name) = &m.info.object_name {
                     let запись = (m.rel_path.clone(), own.clone());
+                    let key = format!(
+                        "{}.{}",
+                        m.info.category.as_deref().unwrap_or("").to_lowercase(),
+                        name.to_lowercase()
+                    );
                     if из_расширения {
-                        tables.managers.entry(name.to_lowercase()).or_insert(запись);
+                        tables.managers.entry(key).or_insert(запись);
                     } else {
-                        tables.managers.insert(name.to_lowercase(), запись);
+                        tables.managers.insert(key, запись);
                     }
                 }
             }
