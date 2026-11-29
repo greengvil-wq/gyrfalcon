@@ -34,6 +34,7 @@ pub fn parse_xml(
     let mut out = Vec::new();
     let mut offset = 0usize;
     let mut line = 1u32;
+    let mut subscription_event = String::new();
     loop {
         let start = reader.buffer_position() as usize;
         line += text.as_bytes()[offset..start]
@@ -92,11 +93,26 @@ pub fn parse_xml(
                     "scheduled_job" => frame.name == "MethodName" && parent == "Properties",
                     _ => false,
                 };
-                if !accepted {
-                    continue;
-                }
                 let Ok(value) = t.unescape() else { continue };
                 let value = value.trim();
+                if !accepted {
+                    if kind == "event_subscription"
+                        && frame.name == "Event"
+                        && parent == "Properties"
+                    {
+                        subscription_event = value.to_string();
+                    }
+                    if frame.name == "Name" && parent == "Properties" {
+                        if let Some(container) = stack
+                            .iter_mut()
+                            .rev()
+                            .find(|f| matches!(f.name.as_str(), "Operation" | "Method"))
+                        {
+                            container.attr = value.to_string();
+                        }
+                    }
+                    continue;
+                }
                 if value.is_empty() {
                     continue;
                 }
@@ -123,7 +139,20 @@ pub fn parse_xml(
                     kind,
                     owner_category: category.into(),
                     owner_name: owner.into(),
-                    trigger: frame.attr.clone(),
+                    trigger: if kind == "event_subscription" {
+                        subscription_event.clone()
+                    } else if kind == "scheduled_job" {
+                        value.to_string()
+                    } else if kind == "form" && frame.name == "Event" {
+                        frame.attr.clone()
+                    } else {
+                        stack
+                            .iter()
+                            .rev()
+                            .find(|f| matches!(f.name.as_str(), "Command" | "Operation" | "Method"))
+                            .map(|f| f.attr.clone())
+                            .unwrap_or_default()
+                    },
                     module,
                     method,
                     file: file.into(),
