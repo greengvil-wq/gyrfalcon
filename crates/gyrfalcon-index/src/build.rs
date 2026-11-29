@@ -2314,6 +2314,51 @@ mod tests {
     }
 
     #[test]
+    fn менеджеры_одноименных_объектов_не_перекрывают_друг_друга() {
+        let dir = std::env::temp_dir().join("gyrfalcon-manager-categories-build");
+        let _ = std::fs::remove_dir_all(&dir);
+        манифест_основной(&dir);
+        for category in ["Catalogs", "Documents"] {
+            let p = dir.join(category).join("X/Ext/ManagerModule.bsl");
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "Процедура Run() Экспорт\nКонецПроцедуры\n").unwrap();
+        }
+        let caller = dir.join("CommonModules/A/Ext/Module.bsl");
+        std::fs::create_dir_all(caller.parent().unwrap()).unwrap();
+        std::fs::write(&caller, "Процедура Test()\n Справочники.X.Run();\n Catalogs.X.Run();\n Документы.X.Run();\n Documents.X.Run();\n Справочники.X.ПолучитьОбъект().Run();\nКонецПроцедуры\n").unwrap();
+        let db = dir.join("index.db");
+        build(&dir, &db, None).unwrap();
+        let conn = Connection::open(&db).unwrap();
+        let mut st = conn
+            .prepare(
+                "SELECT line,callee_key FROM calls WHERE callee_name LIKE '%Run' ORDER BY line",
+            )
+            .unwrap();
+        let rows = st
+            .query_map([], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))
+            })
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 5, "{rows:?}");
+        for (i, (_, key)) in rows.iter().enumerate() {
+            if i == 4 {
+                assert_eq!(key, &None);
+            } else {
+                let cat = if i < 2 { "Catalogs" } else { "Documents" };
+                assert_eq!(
+                    key.as_deref(),
+                    Some(format!("{cat}/X/Ext/ManagerModule.bsl::run").as_str())
+                );
+            }
+        }
+        drop(st);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn реальные_адреса_точек_входа_при_сборке() {
         let dir = std::env::temp_dir().join("gyrfalcon-entrypoints-build");
         let _ = std::fs::remove_dir_all(&dir);
