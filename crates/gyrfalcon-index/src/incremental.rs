@@ -334,7 +334,7 @@ pub fn update(db: &Path, src: &Path, files: &[std::path::PathBuf]) -> Result<Inc
             for c in &d.parsed.calls {
                 let Some(caller) = c.caller else { continue };
                 let caller_id = первый_метод + caller as i64;
-                let r = resolve::resolve(&c.name, &d.rel_path, &tables);
+                let r = resolve::resolve_call(c, &d.rel_path, &tables);
                 tx.execute(
                     "INSERT INTO calls (caller_id, callee_name, callee_key, resolution, confidence, line)
                      VALUES (?1,?2,?3,?4,?5,?6)",

@@ -23,6 +23,10 @@ pub enum Resolution {
     Local,
     /// `ОбщийМодуль.Метод`.
     CommonModule,
+    /// Вызов через строковое имя модуля предполагается по литералу.
+    CommonModuleLiteral,
+    /// Имя модуля задаётся выражением и не может быть определено статически.
+    CommonModuleDynamic,
     /// `Справочники.Х.Метод` и родня — менеджер объекта метаданных.
     ObjectManager,
     /// Метод платформы на переменной: `Заголовки.Вставить`.
@@ -50,6 +54,8 @@ impl Resolution {
         match self {
             Resolution::Local => "local",
             Resolution::CommonModule => "common_module",
+            Resolution::CommonModuleLiteral => "common_module_literal",
+            Resolution::CommonModuleDynamic => "common_module_dynamic",
             Resolution::ObjectManager => "object_manager",
             Resolution::PlatformVar => "platform_var",
             Resolution::PlatformGlobal => "platform_global",
@@ -170,6 +176,10 @@ pub fn resolve(name: &str, caller_module: &str, t: &ResolveTables) -> ResolvedCa
     if let Some((module, method)) = literal_common_module_call(name) {
         let mut result = resolve(&format!("{module}.{method}"), caller_module, t);
         result.callee_name = name.to_string();
+        if result.callee_key.is_some() {
+            result.resolution = Resolution::CommonModuleLiteral;
+            result.confidence = result.confidence.min(0.8);
+        }
         return result;
     }
     if let Some(target) = name.strip_prefix("$notification$") {
@@ -268,6 +278,52 @@ pub fn resolve(name: &str, caller_module: &str, t: &ResolveTables) -> ResolvedCa
     }
 }
 
+/// Разрешить вызов с учётом присваивания в методе.
+pub fn resolve_call(
+    call: &gyrfalcon_parser::module::Call,
+    caller_module: &str,
+    t: &ResolveTables,
+) -> ResolvedCall {
+    if let (Some(module), Some((_, method))) = (&call.literal_module, call.name.split_once('.')) {
+        let mut result = resolve(
+            &format!("ОбщийМодуль(\"{module}\").{method}"),
+            caller_module,
+            t,
+        );
+        result.callee_name.clone_from(&call.name);
+        return result;
+    }
+    if call.dynamic_module || dynamic_common_module_call(&call.name) {
+        return ResolvedCall {
+            callee_name: call.name.clone(),
+            resolution: Resolution::CommonModuleDynamic,
+            ..Default::default()
+        };
+    }
+    resolve(&call.name, caller_module, t)
+}
+
+fn dynamic_common_module_call(name: &str) -> bool {
+    let Some((access, _)) = name.rsplit_once('.') else {
+        return false;
+    };
+    let Some((factory, args)) = access.split_once('(') else {
+        return false;
+    };
+    let f = factory.trim().to_lowercase();
+    matches!(
+        f.as_str(),
+        "общиймодуль"
+            | "commonmodule"
+            | "общегоназначения.общиймодуль"
+            | "общегоназначенияклиент.общиймодуль"
+            | "общегоназначениясервер.общиймодуль"
+            | "общегоназначенияклиентсервер.общиймодуль"
+            | "общегоназначенияповтисп.общиймодуль"
+    ) && args.ends_with(')')
+        && literal_common_module_call(name).is_none()
+}
+
 fn literal_common_module_call(name: &str) -> Option<(&str, &str)> {
     let (access, method) = name.rsplit_once(".")?;
     if method.is_empty() || !method.chars().all(|c| c.is_alphanumeric() || c == '_') {
@@ -305,6 +361,8 @@ fn literal_common_module_call(name: &str) -> Option<(&str, &str)> {
 pub struct ResolutionStats {
     pub local: u64,
     pub common_module: u64,
+    pub common_module_literal: u64,
+    pub common_module_dynamic: u64,
     pub object_manager: u64,
     pub platform_var: u64,
     pub platform_global: u64,
@@ -323,6 +381,8 @@ impl ResolutionStats {
         match c.resolution {
             Resolution::Local => self.local += 1,
             Resolution::CommonModule => self.common_module += 1,
+            Resolution::CommonModuleLiteral => self.common_module_literal += 1,
+            Resolution::CommonModuleDynamic => self.common_module_dynamic += 1,
             Resolution::ObjectManager => self.object_manager += 1,
             Resolution::PlatformVar => self.platform_var += 1,
             Resolution::PlatformGlobal => self.platform_global += 1,
@@ -334,6 +394,8 @@ impl ResolutionStats {
     pub fn merge(&mut self, o: &ResolutionStats) {
         self.local += o.local;
         self.common_module += o.common_module;
+        self.common_module_literal += o.common_module_literal;
+        self.common_module_dynamic += o.common_module_dynamic;
         self.object_manager += o.object_manager;
         self.platform_var += o.platform_var;
         self.platform_global += o.platform_global;
@@ -384,6 +446,8 @@ mod tests {
             Some("CommonModules/ОбщегоНазначения/Ext/Module.bsl::значениереквизита")
         );
         assert_eq!(result.callee_name, name);
+        assert_eq!(result.resolution, Resolution::CommonModuleLiteral);
+        assert!(result.confidence < 1.0);
         assert!(literal_common_module_call("ОбщийМодуль(Имя).Метод").is_none());
         assert!(literal_common_module_call("ОбщийМодуль(\"М\" + Суффикс).Метод").is_none());
         assert!(literal_common_module_call("Произвольный.ОбщийМодуль(\"М\").Метод").is_none());

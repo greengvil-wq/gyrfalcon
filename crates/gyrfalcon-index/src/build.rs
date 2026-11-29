@@ -538,7 +538,7 @@ fn write_calls(
                     Some((
                         caller_id,
                         c.line,
-                        resolve::resolve(&c.name, &m.rel_path, tables),
+                        resolve::resolve_call(c, &m.rel_path, tables),
                     ))
                 })
                 .collect::<Vec<_>>()
@@ -2315,6 +2315,51 @@ mod tests {
             assert!(n > 0, "таблица {t} пуста");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn literal_module_assignments() {
+        let dir = std::env::temp_dir().join("gyrfalcon-literal-module-build-k2");
+        let _ = std::fs::remove_dir_all(&dir);
+        манифест_основной(&dir);
+        let target = dir.join("CommonModules/Модуль/Ext/Module.bsl");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, "Процедура Run() Экспорт\nКонецПроцедуры\n").unwrap();
+        let caller = dir.join("CommonModules/Caller/Ext/Module.bsl");
+        std::fs::create_dir_all(caller.parent().unwrap()).unwrap();
+        std::fs::write(&caller, "Процедура Test()\n ОбщийМодуль(\"Модуль\").Run();\n X = ОбщегоНазначения.ОбщийМодуль(\"Модуль\");\n X.Run();\n Y = ОбщийМодуль(Имя);\n Y.Run();\n Z = ОбщийМодуль(\"Модуль\");\n Z = ДругаяФункция();\n Z.Run();\nКонецПроцедуры\nПроцедура Other()\n X.Run();\nКонецПроцедуры\n").unwrap();
+        let db = dir.join("index.db");
+        build(&dir, &db, None).unwrap();
+        let conn = Connection::open(&db).unwrap();
+        let mut st = conn.prepare("SELECT line,callee_key,resolution,confidence FROM calls WHERE callee_name LIKE '%Run' ORDER BY line").unwrap();
+        let rows = st
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, f64>(3)?,
+                ))
+            })
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 5, "{rows:?}");
+        for (i, (_, key, class, confidence)) in rows.iter().enumerate() {
+            if i < 2 {
+                assert_eq!(
+                    key.as_deref(),
+                    Some("CommonModules/Модуль/Ext/Module.bsl::run")
+                );
+                assert_eq!(class, "common_module_literal");
+                assert!(*confidence < 1.0);
+            } else {
+                assert_eq!(key, &None);
+                if i == 2 {
+                    assert_eq!(class, "common_module_dynamic");
+                }
+            }
+        }
     }
 
     #[test]
