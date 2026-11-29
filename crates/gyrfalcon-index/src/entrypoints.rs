@@ -168,42 +168,58 @@ pub fn parse_xml(
 
 /// Only events supplied by the platform for object modules, in both languages.
 pub fn predefined(name: &str, module_type: &str, category: &str) -> bool {
-    if !matches!(module_type, "ObjectModule" | "RecordSetModule") {
+    let name = name.to_lowercase();
+    let event = name.as_str();
+    if module_type == "RecordSetModule" {
+        return matches!(
+            event,
+            "передзаписью" | "beforewrite" | "призаписи" | "onwrite"
+        );
+    }
+    if module_type != "ObjectModule" {
         return false;
     }
-    let name = name.to_lowercase();
-    if module_type == "ObjectModule"
-        && category == "Reports"
-        && matches!(name.as_str(), "прикомпоновкерезультата" | "oncomposeresult")
+    if matches!(event, "обработкапроверкизаполнения" | "fillcheckprocessing")
+    {
+        return true;
+    }
+    if category == "Reports" {
+        return matches!(event, "прикомпоновкерезультата" | "oncomposeresult");
+    }
+    if category == "DataProcessors" {
+        return false;
+    }
+    if category == "Documents"
+        && matches!(
+            event,
+            "обработкапроведения"
+                | "posting"
+                | "обработкаудаленияпроведения"
+                | "undoposting"
+                | "приустановкеновогономера"
+                | "onsetnewnumber"
+        )
+    {
+        return true;
+    }
+    if category == "Catalogs" && matches!(event, "приустановкеновогокода" | "onsetnewcode")
     {
         return true;
     }
     matches!(
-        name.as_str(),
+        event,
         "передзаписью"
             | "beforewrite"
             | "призаписи"
             | "onwrite"
             | "передудалением"
             | "beforedelete"
-            | "приудалении"
-            | "ondelete"
-            | "обработкапроверкизаполнения"
-            | "fillchecking"
-            | "обработкапроведения"
-            | "posting"
-            | "обработкаотменыпроведения"
-            | "undoposting"
             | "обработказаполнения"
             | "filling"
             | "прикопировании"
             | "oncopy"
-            | "приустановкеновогономера"
-            | "onsetnewnumber"
-            | "приустановкеновогокода"
-            | "onsetnewcode"
-            | "передначаломработысистемы"
-            | "onstart"
+            | "обработкаформированияповерсииисторииданных"
+            | "generatefromdatahistoryversionprocessing"
     )
 }
 
@@ -241,5 +257,17 @@ mod tests {
         ));
         assert!(predefined("OnComposeResult", "ObjectModule", "Reports"));
         assert!(!predefined("OnComposeResult", "ObjectModule", "Catalogs"));
+        assert!(predefined(
+            "FillCheckProcessing",
+            "ObjectModule",
+            "DataProcessors"
+        ));
+        assert!(predefined(
+            "ОбработкаУдаленияПроведения",
+            "ObjectModule",
+            "Documents"
+        ));
+        assert!(!predefined("OnStart", "ObjectModule", "Catalogs"));
+        assert!(!predefined("BeforeWrite", "ObjectModule", "Reports"));
     }
 }
